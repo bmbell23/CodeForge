@@ -33,10 +33,13 @@ fi
 # turns a wrong path into a successful no-op, so a stale default is worse here
 # than elsewhere.
 DIR="${1:-${CODEFORGE_NOTES_DIR:-${NOTES_DIR:-$HOME/projects/Notes}}}"
-STATE="${XDG_RUNTIME_DIR:-/tmp}/codeforge-notes-sync.state"
-CONFLICT_FLAG="${XDG_RUNTIME_DIR:-/tmp}/codeforge-notes-conflict"
+# Must resolve to the same directory as forge's `runtime_file`, which falls back
+# to $TMPDIR. cron doesn't set that on macOS, so ask the system for it.
+RUN_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)}}"
+STATE="$RUN_DIR/codeforge-notes-sync.state"
+CONFLICT_FLAG="$RUN_DIR/codeforge-notes-conflict"
 # Unix epoch of the last successful sync (push), read by CodeForge's status bar.
-SYNCED_AT="${XDG_RUNTIME_DIR:-/tmp}/codeforge-notes-synced-at"
+SYNCED_AT="$RUN_DIR/codeforge-notes-synced-at"
 
 cd "$DIR" 2>/dev/null || exit 0
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
@@ -85,14 +88,17 @@ if [ "$FORCE" = "1" ]; then
   exit 0
 fi
 
+# macOS has `shasum` rather than coreutils' `sha1sum`.
+if command -v sha1sum >/dev/null 2>&1; then SHA=(sha1sum); else SHA=(shasum -a 1); fi
+
 # Content-sensitive fingerprint: tracked diff + untracked file contents. While
 # you're typing this keeps changing; once you stop it's stable across runs.
 fp="$(
   {
     git status --porcelain
     git diff
-    git ls-files --others --exclude-standard -z | xargs -0 -r sha1sum
-  } | sha1sum | cut -d' ' -f1
+    git ls-files --others --exclude-standard -z | xargs -0 "${SHA[@]}"
+  } | "${SHA[@]}" | cut -d' ' -f1
 )"
 prev="$(cat "$STATE" 2>/dev/null || true)"
 

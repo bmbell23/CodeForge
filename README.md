@@ -73,7 +73,7 @@ That one idempotent command:
   fragile ones that aren't OS packages and live under your `$HOME`: **nvim**
   (release tarball → `~/.local/nvim`) and the **tree-sitter CLI** (npm global,
   needed by nvim-treesitter to compile parsers). Warns if a system dep is
-  missing (`rg git cc make curl node npm tar setsid`);
+  missing (`rg git cc make curl node npm tar`);
 - installs the **`forge` launcher** at `~/.local/bin/forge` (pointed at the
   shared clone);
 - installs the Neovim config under `~/.config/codeforge` (isolated via
@@ -101,6 +101,26 @@ without relaunching: `git -C <clone> pull` then `Ctrl-a r`.
 > (`cforry@co-sf-pe-050`) does nothing but run the installer once and `forge` —
 > no clone, no toolchain, no build. Their config, session, and socket stay
 > per-user under their own `$HOME`.
+
+### On a Mac
+
+A Mac gets its own clone, which makes you its owner: a fresh `forge` pulls and
+rebuilds it. Apple silicon and Intel both work.
+
+```bash
+xcode-select --install     # once, for git and a C compiler
+git clone https://github.com/bmbell23/CodeForge.git ~/projects/CodeForge
+~/projects/CodeForge/scripts/install.sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && exec zsh
+forge
+```
+
+The installer downloads nvim, ripgrep, tree-sitter and the Rust toolchain itself;
+Homebrew isn't required. The AI pane needs the `claude` CLI, and some LSP servers
+need node.
+
+If Ctrl-Space is your prefix, turn off macOS's own use of it: System Settings →
+Keyboard → Keyboard Shortcuts → Input Sources → "Select the previous input source".
 
 Recommended tools for full IDE features: **ripgrep (`rg`)** for grep, **`fd`**
 for faster file finding, and LSP servers via `:Mason` inside nvim.
