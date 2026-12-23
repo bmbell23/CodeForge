@@ -17,6 +17,22 @@ set -uo pipefail
 REPO="__REPO__"
 BIN="$REPO/target/release/forge"
 
+# macOS ships neither `timeout` nor `flock`, but does ship perl. Without these
+# the update step below would skip itself silently and never build (#158).
+if ! command -v timeout >/dev/null 2>&1; then
+  timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+fi
+# Try to lock the already-open fd $1. The lock belongs to the open file, so it
+# outlives perl and is held until this shell closes the fd.
+lock_fd() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -n "$1"
+  else
+    perl -e 'use Fcntl ":flock"; open(my $f, ">&=", shift) or exit 1;
+             exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$1"
+  fi
+}
+
 # A server already running for this user => we're attaching; leave it alone.
 # (pgrep -f matches only the '--server' child, not this wrapper.)
 if ! pgrep -u "$(id -u)" -f 'forge --server' >/dev/null 2>&1; then
@@ -29,7 +45,7 @@ if ! pgrep -u "$(id -u)" -f 'forge --server' >/dev/null 2>&1; then
   # read-only consumers, so no build race between users.
   if [ -w "$REPO/.git" ] && command -v git >/dev/null 2>&1; then
     (
-      flock -n 9 || exit 0
+      lock_fd 9 || exit 0
       before=$(git -C "$REPO" rev-parse HEAD 2>/dev/null)
       timeout 15 git -C "$REPO" pull --ff-only -q 2>/dev/null || true
       after=$(git -C "$REPO" rev-parse HEAD 2>/dev/null)

@@ -49,6 +49,7 @@ mod jira;
 mod layout;
 mod pane;
 mod picker;
+mod platform;
 mod projects;
 mod protocol;
 mod worktree;
@@ -128,30 +129,7 @@ fn nvim_sock(id: usize) -> PathBuf {
     base.join(format!("codeforge-nvim-{id}.sock"))
 }
 
-/// Read a process's current working directory via /proc.
-fn proc_cwd(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-}
-
-/// Fetch the current temperature for `city` from wttr.in (best-effort, via curl).
-/// Read the aggregate CPU counters from `/proc/stat` as `(idle, total)` jiffies.
-fn read_cpu() -> Option<(u64, u64)> {
-    let stat = std::fs::read_to_string("/proc/stat").ok()?;
-    let line = stat.lines().next()?; // "cpu  user nice system idle iowait irq ..."
-    let vals: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|v| v.parse().ok())
-        .collect();
-    if vals.len() < 4 {
-        return None;
-    }
-    let idle = vals[3] + vals.get(4).copied().unwrap_or(0); // idle + iowait
-    let total: u64 = vals.iter().sum();
-    Some((idle, total))
-}
-
-/// CPU busy percentage between two `/proc/stat` samples.
+/// CPU busy percentage between two `platform::read_cpu` samples.
 fn cpu_percent(prev: (u64, u64), cur: (u64, u64)) -> u8 {
     let dt = cur.1.saturating_sub(prev.1);
     let di = cur.0.saturating_sub(prev.0);
@@ -159,25 +137,6 @@ fn cpu_percent(prev: (u64, u64), cur: (u64, u64)) -> u8 {
         return 0;
     }
     (((dt - di) as f64 / dt as f64) * 100.0).round() as u8
-}
-
-/// Used-memory percentage from `/proc/meminfo`.
-fn mem_percent() -> Option<u8> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let mut total = 0u64;
-    let mut avail = 0u64;
-    for line in info.lines() {
-        let mut it = line.split_whitespace();
-        match it.next() {
-            Some("MemTotal:") => total = it.next()?.parse().ok()?,
-            Some("MemAvailable:") => avail = it.next()?.parse().ok()?,
-            _ => {}
-        }
-    }
-    if total == 0 {
-        return None;
-    }
-    Some((((total - avail) as f64 / total as f64) * 100.0).round() as u8)
 }
 
 /// Used-disk percentage for the filesystem holding `path`, via `df`.
@@ -193,6 +152,7 @@ fn disk_percent(path: &Path) -> Option<u8> {
     pct.parse().ok()
 }
 
+/// Fetch the current temperature for `city` from wttr.in (best-effort, via curl).
 fn fetch_weather(city: &str) -> Option<String> {
     let q = city.trim().replace(' ', "+");
     let url = format!("https://wttr.in/{q}?format=%t&u");
@@ -215,16 +175,14 @@ fn fetch_weather(city: &str) -> Option<String> {
 }
 
 /// Ask a running nvim (via its RPC socket) for its listed, named buffers.
-/// Bounded by `timeout` so a busy/starting nvim can never hang the server.
+/// Time-bounded so a busy/starting nvim can never hang the server.
 fn query_nvim_files(sock: &Path) -> Vec<PathBuf> {
     if !sock.exists() {
         return Vec::new();
     }
     let expr =
         r#"join(filter(map(getbufinfo({"buflisted":1}), "v:val.name"), "v:val != \"\""), "\n")"#;
-    let out = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let out = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -265,9 +223,7 @@ fn nvim_request_quit(sock: &Path) {
     }
     // Leave normal mode first: nvim ignores a command typed into insert mode or
     // a pending operator, and a closing editor is often mid-edit.
-    let _ = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let _ = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-send")
@@ -276,7 +232,7 @@ fn nvim_request_quit(sock: &Path) {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|mut c| {
-            // Don't leave a zombie behind; the wait is bounded by `timeout`.
+            // Don't leave a zombie behind; the wait is time-bounded.
             thread::spawn(move || {
                 let _ = c.wait();
             })
@@ -322,9 +278,7 @@ fn nvim_close_buffer(sock: &Path) {
     if !sock.exists() {
         return;
     }
-    let _ = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let _ = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -340,9 +294,7 @@ fn nvim_notes_close(sock: &Path, newnote: &Path) {
         return;
     }
     let arg = newnote.to_string_lossy().replace('\'', "''");
-    let _ = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let _ = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -363,9 +315,7 @@ fn nvim_cycle_buffer(sock: &Path, delta: i32) {
     } else {
         "BufferLineCyclePrev"
     };
-    let _ = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let _ = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -397,9 +347,7 @@ fn nvim_current_file(sock: &Path) -> Option<PathBuf> {
     if !sock.exists() {
         return None;
     }
-    let out = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let out = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -423,9 +371,7 @@ fn nvim_gutter(sock: &Path, row: u16, col: u16) -> u16 {
     if !sock.exists() {
         return 0;
     }
-    let out = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let out = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -448,9 +394,7 @@ fn nvim_diff_open(sock: &Path, file: &Path) -> bool {
     }
     // Vim single-quoted strings escape ' by doubling it.
     let arg = file.to_string_lossy().replace('\'', "''");
-    let out = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let out = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -469,9 +413,7 @@ fn nvim_diff_open_rev(sock: &Path, file: &Path, base: &str, head: &str) -> bool 
     }
     let arg = file.to_string_lossy().replace('\'', "''");
     let (b, h) = (base.replace('\'', "''"), head.replace('\'', "''"));
-    let out = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let out = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -487,9 +429,7 @@ fn nvim_diff_close(sock: &Path) {
     if !sock.exists() {
         return;
     }
-    let _ = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let _ = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -525,9 +465,7 @@ fn nvim_open_file(sock: &Path, file: &Path) {
     }
     // Vim single-quoted strings escape ' by doubling it.
     let arg = file.to_string_lossy().replace('\'', "''");
-    let _ = Command::new("timeout")
-        .arg("2")
-        .arg("nvim")
+    let _ = platform::bounded(2, "nvim")
         .arg("--server")
         .arg(sock)
         .arg("--remote-expr")
@@ -554,7 +492,7 @@ fn capture_specs(windows: &[Window], cur: usize) -> Vec<WindowSpec> {
                 .iter()
                 .find(|p| p.role == PaneRole::Shell)
                 .and_then(|p| p.pid())
-                .and_then(proc_cwd);
+                .and_then(platform::proc_cwd);
             WindowSpec {
                 dir: w.dir.clone(),
                 shell_cwd,
@@ -1834,7 +1772,7 @@ fn socket_path() -> PathBuf {
     base.join(format!("codeforge-{user}.sock"))
 }
 
-/// Spawn a server detached from the controlling terminal (via `setsid`) so it
+/// Spawn a server detached from the controlling terminal (in its own session) so it
 /// survives the client exiting / the SSH drop. With directories, it opens one
 /// fresh window each; with none, it restores the saved session (resuming AI
 /// conversations).
@@ -1851,16 +1789,17 @@ fn spawn_server(dirs: &[PathBuf]) -> Result<()> {
         .map(|d| d.join("forge"))
         .filter(|p| p.is_file())
         .unwrap_or(exe);
-    let mut cmd = Command::new("setsid");
-    cmd.arg(exe).arg("--server");
+    let mut cmd = Command::new(exe);
+    cmd.arg("--server");
     for d in dirs {
         cmd.arg(d);
     }
-    cmd.stdin(Stdio::null())
+    platform::detach(&mut cmd)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("spawning detached server via setsid")?;
+        .context("spawning detached server")?;
     Ok(())
 }
 
@@ -2037,14 +1976,14 @@ fn run_server(sock: &Path, dirs: Vec<String>) -> Result<()> {
         let tx = tx.clone();
         let disk_path = proot.clone();
         thread::spawn(move || {
-            let mut prev = read_cpu().unwrap_or((0, 0));
+            let mut prev = platform::read_cpu().unwrap_or((0, 0));
             loop {
                 thread::sleep(Duration::from_secs(3));
-                let cur = read_cpu().unwrap_or(prev);
+                let cur = platform::read_cpu().unwrap_or(prev);
                 let cpu = cpu_percent(prev, cur);
                 prev = cur;
                 let mut parts = vec![format!("cpu {cpu}%")];
-                if let Some(m) = mem_percent() {
+                if let Some(m) = platform::mem_percent() {
                     parts.push(format!("ram {m}%"));
                 }
                 if let Some(d) = disk_percent(&disk_path) {
@@ -9488,9 +9427,9 @@ mod tests {
     }
 
     #[test]
-    fn metrics_readable_on_linux() {
-        assert!(read_cpu().is_some());
-        assert!(mem_percent().is_some_and(|m| m <= 100));
+    fn metrics_are_readable() {
+        assert!(platform::read_cpu().is_some());
+        assert!(platform::mem_percent().is_some_and(|m| m <= 100));
         assert!(disk_percent(std::path::Path::new("/")).is_some_and(|d| d <= 100));
     }
 

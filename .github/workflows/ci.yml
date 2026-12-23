@@ -1,0 +1,34 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    # GitHub's own runner, never a self-hosted one: this repo is public, so a
+    # pull request from anyone would run its code on that machine.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the way a user does
+        run: |
+          scripts/install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Tests
+        run: |
+          git config --global user.name CI
+          git config --global user.email ci@example.invalid
+          cargo test
+      - name: Neovim config loads and installs its plugins
+        run: |
+          NVIM_APPNAME=codeforge nvim --headless "+Lazy! sync" +qa 2>&1 | tail -20
+          NVIM_APPNAME=codeforge nvim --headless "+lua io.write(vim.v.errmsg)" +qa 2>&1 | tee errs
+          test ! -s errs
+      - name: Start forge in a terminal
+        run: scripts/smoke.py "$HOME/.local/bin/forge" "$PWD"

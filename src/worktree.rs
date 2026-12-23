@@ -8,7 +8,7 @@
 //! the new worktree as its own window.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
@@ -643,13 +643,16 @@ pub fn fetch_targets(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Fetch, bounded so a hung network can't freeze the list.
 pub fn fetch(dir: &Path) {
-    let _ = Command::new("timeout")
-        .arg("20")
-        .arg("git")
+    // No pipes: on macOS only git itself is killed on overrun, and an ssh child
+    // still holding a pipe would keep us waiting anyway.
+    let _ = crate::platform::bounded(20, "git")
         .arg("-C")
         .arg(dir)
         .args(["fetch", "--quiet"])
-        .output();
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Classify a worktree using the remote-tracking refs as they stand, without
